@@ -183,7 +183,8 @@ EOF
                       ./manafield-cli
 
                     chmod +x ./manafield-cli
-                    ./manafield-cli plan \
+                    sha256sum "$INSTANCE_ROOT/instance.yaml" > ci-instance.sha256
+                    ./manafield-cli plan --prepare-sources \
                       "$INSTANCE_ROOT/instance.yaml" \
                       --output build-plan.json \
                       --ci-output ci-plan
@@ -354,7 +355,7 @@ EOF
                     set -eu
 
                     rm -rf modules
-                    mkdir -p modules
+                    mkdir -p modules ci-plan/manifests
                     : > module-sources.tsv
 
                     tab="$(printf '\t')"
@@ -421,6 +422,8 @@ EOF
                         exit 1
                       }
 
+                      mkdir -p "ci-plan/manifests/$module_id"
+                      cp "$module_dir/manafield.module.json" "ci-plan/manifests/$module_id/"
                       image="$safe_id:$revision"
 
                       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
@@ -434,6 +437,20 @@ EOF
                         "$dockerfile" \
                         >> module-sources.tsv
                     done < ci-plan/modules.tsv
+                '''
+            }
+        }
+
+        stage("Resolve Capability Bindings") {
+            steps {
+                sh '''
+                    set -eu
+                    sha256sum -c ci-instance.sha256
+                    ./manafield-cli plan "$INSTANCE_ROOT/instance.yaml" \
+                      --manifests ci-plan/manifests \
+                      --output build-plan.json \
+                      --ci-output ci-plan
+                    sha256sum -c ci-instance.sha256
                 '''
             }
         }
@@ -767,8 +784,8 @@ EOF
                     tab="$(printf '\t')"
 
                     while IFS="$tab" read -r module_id safe_id module_dir revision image build_type build_context dockerfile; do
-                      manifest="$module_dir/manafield.module.json"
-                      destination="$RELEASE_DIR/modules/$safe_id"
+                      manifest="ci-plan/manifests/$module_id/manafield.module.json"
+                      destination="$RELEASE_DIR/modules/$module_id"
 
                       test -f "$manifest"
                       mkdir -p "$destination"

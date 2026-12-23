@@ -6,6 +6,7 @@ mod deploy;
 mod extensions;
 mod log;
 mod release;
+mod staged_bindings;
 mod staging;
 mod workspace;
 
@@ -51,6 +52,8 @@ pub enum Command {
         input: String,
         output: Option<String>,
         ci_output_dir: Option<String>,
+        manifests: Option<String>,
+        prepare_sources: bool,
     },
     BuildAll {
         source: String,
@@ -102,10 +105,14 @@ pub fn run(command: Command) -> Result<(), CliError> {
             input,
             output,
             ci_output_dir,
-        } => crate::build_plan::resolve(
+            manifests,
+            prepare_sources,
+        } => crate::build_plan::resolve_with_manifests(
             Path::new(&input),
             output.as_deref().map(Path::new),
             ci_output_dir.as_deref().map(Path::new),
+            manifests.as_deref().map(Path::new),
+            prepare_sources,
         )
         .map_err(|error| CliError::Execution(error.to_string())),
         Command::Deploy { release_dir } => deploy::run(&release_dir),
@@ -278,7 +285,7 @@ pub fn print_help() {
            ps                Show Core, Module, and Resource summary\n\
            resource [ID]     List Resources or show one Resource\n\
            plan [INSTANCE]   Resolve an Instance Definition into a Build Plan\n\
-                             options: --output PATH --ci-output DIR\n\
+                             options: --output PATH --ci-output DIR [--manifests DIR | --prepare-sources]\n\
            build all         Build the Manafield platform distribution\n\
                              options: --source DIR --output DIR --no-docker\n\
            build WORKSPACE REVISION CORE_IMAGE  Legacy Jenkins image builder\n\

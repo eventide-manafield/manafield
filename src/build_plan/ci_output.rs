@@ -116,7 +116,11 @@ pub(super) fn write_ci_plan(
 
     let mut module_bindings = String::new();
     for module in &plan.modules {
-        for (slot, target) in &module.bindings {
+        let bindings = match &plan.binding_resolution {
+            Some(resolution) => &resolution.modules[&module.id],
+            None => &module.bindings,
+        };
+        for (slot, target) in bindings {
             module_bindings.push_str(&format!("{}\t{}\t{}\n", module.id, slot, target));
         }
     }

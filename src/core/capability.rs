@@ -36,4 +36,7 @@ impl CapabilityRequirementSet {
 pub struct CapabilityRequirement {
     pub id: String,
     pub version: String,
+    /// A missing flag means required. Keep it last for positional MessagePack.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }

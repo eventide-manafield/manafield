@@ -15,6 +15,12 @@ struct BindingSnapshot {
 }
 
 fn projection(plan: &Value) -> Result<BindingSnapshot, String> {
+    // Manage accepts only the applied module/slot/target projection.
+    // Never copy diagnostics or arbitrary deployment configuration into it.
+    let resolved = plan
+        .get("bindingResolution")
+        .map(|r| r["modules"].as_object().ok_or("invalid binding resolution"))
+        .transpose()?;
     let entries = plan["modules"]
         .as_array()
         .ok_or("Build Plan is missing modules array")?;
@@ -25,13 +31,20 @@ fn projection(plan: &Value) -> Result<BindingSnapshot, String> {
             .filter(|id| !id.is_empty())
             .ok_or("module has no ID")?;
         let mut bindings = BTreeMap::new();
-        let original = module
-            .get("bindings")
-            .filter(|value| !value.is_null())
-            .and_then(Value::as_object);
-        if module.get("bindings").is_some_and(|v| !v.is_null()) && original.is_none() {
-            return Err(format!("bindings for '{id}' are not an object"));
-        }
+        let value = match resolved {
+            Some(applied) => Some(
+                applied
+                    .get(id)
+                    .ok_or_else(|| format!("missing resolution for '{id}'"))?,
+            ),
+            None => module.get("bindings").filter(|v| !v.is_null()),
+        };
+        let original = value
+            .map(|v| {
+                v.as_object()
+                    .ok_or_else(|| format!("bindings for '{id}' are not an object"))
+            })
+            .transpose()?;
         if let Some(original) = original {
             for (slot, target) in original {
                 let target = target

@@ -9,7 +9,9 @@ mod schema;
 mod snapshot;
 mod validation;
 
-pub use capability::{CapabilityRequirementSet, CapabilitySet};
+pub use capability::{
+    CapabilityDescriptor, CapabilityRequirement, CapabilityRequirementSet, CapabilitySet,
+};
 pub use loader::discover_modules;
 pub use module::ModuleDescriptor;
 pub use operation::{OperationBinding, OperationContract};

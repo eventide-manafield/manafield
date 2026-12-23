@@ -4,6 +4,19 @@
 >
 > 한국어 문서를 우선합니다. 상세한 구조 결정은 [ADR-0013](adr/0013-docker-v0-cli-execution.md)을 참고합니다.
 
+## 필수·선택 의존성 검증
+
+각 활성 모듈의 `manafield.module.json`을 `modules/<인스턴스 ID>/`에 준비한다. v0에서는 디렉터리 이름과 명세 ID가 같아야 한다. 아래 명령은 실제 서비스나 DB에 접속하지 않는다.
+
+```bash
+manafield plan instance.yaml --manifests ./modules --output build-plan.json --ci-output ci-plan
+```
+
+- `requires.capabilities.<slot>.optional`이 `true`이면 미지정 시 해당 기능만 생략한다. 명시한 대상이 없거나 꺼져 있거나 다른 Capability를 제공하면 경고하고 제외한다. 필수 슬롯에서 같은 문제가 발생하면 적용 전에 중단한다. 미선언 슬롯과 잘못된 명세는 오류다. 버전 범위만 다르면 경고 후 적용한다.
+- `modules[].bindings`에는 원래 설정을 유지한다. `bindingResolution.modules`에는 적용할 슬롯만, `bindingResolution.warnings`에는 대상과 사유 코드를 기록한다. 적용한 슬롯만 CI의 `module-bindings.tsv`, 실행 환경, PostgreSQL 할당과 Manage 내보내기에 포함한다. 주소와 인증 정보는 대상 ID와 별도로 구성한다.
+- 기본 `plan`은 기존 대상 존재 검사를 유지한다. Jenkins의 `--prepare-sources`는 체크아웃 전용이며 모듈 연결을 비워 둔다. 체크아웃 후에는 반드시 `--manifests`로 다시 계획한다. 직접 배포는 이 검사를 자체 수행한다. `--snapshot-only`는 YAML 구조만 확인하므로 실제 적용 시 명세 검사에서 실패할 수 있다.
+- 배포 직전에는 명세로 결과를 다시 계산해 저장된 판정, Compose 설정, 전용 마운트와 할당 목록을 대조한다. 이전 CLI로 만든 산출물에 판정 결과가 없으면 새 Release ID로 다시 준비한다. 기존 DB와 영속 데이터는 유지한다.
+
 ## 작업본 및 Release CLI — 구현 / 미구현 구분
 
 [ADR-0014](adr/0014-instance-working-release.md)의 명령 구조야. **`build all`, `use`, `module bind`, Release ID 기반 스냅샷 저장 및 준비된 산출물 적용은 구현됐어.** **지원되는 v0 구성에서는 CLI가 Module Checkout·이미지 빌드·Compose 생성까지 직접 수행해.** Ingress 공개 Module 등 미지원 기능은 명확히 거부해.

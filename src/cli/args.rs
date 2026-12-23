@@ -169,6 +169,8 @@ where
     let mut input = None;
     let mut output = None;
     let mut ci_output_dir = None;
+    let mut manifests = None;
+    let mut prepare_sources = false;
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -183,6 +185,18 @@ where
                     args.next()
                         .ok_or_else(|| CliError::Usage("--output requires a path".to_owned()))?,
                 );
+            }
+            "--manifests" if manifests.is_none() && !prepare_sources => {
+                manifests = Some(
+                    args.next()
+                        .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                        .ok_or_else(|| {
+                            CliError::Usage("--manifests requires a directory".into())
+                        })?,
+                );
+            }
+            "--prepare-sources" if manifests.is_none() && !prepare_sources => {
+                prepare_sources = true
             }
             "--ci-output" => {
                 if ci_output_dir.is_some() {
@@ -214,6 +228,8 @@ where
         input: input.unwrap_or_else(|| "instance.yaml".to_owned()),
         output,
         ci_output_dir,
+        manifests,
+        prepare_sources,
     })
 }
 

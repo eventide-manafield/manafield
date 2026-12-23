@@ -25,6 +25,8 @@ pub(super) fn run(release_dir: &str) -> Result<(), CliError> {
         }
     }
 
+    super::staged_bindings::validate(release_dir, None)?;
+
     let profiles_path = release_dir.join("compose-profiles.txt");
     let profiles = fs::read_to_string(&profiles_path).map_err(|error| {
         CliError::Execution(format!(

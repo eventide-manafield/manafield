@@ -1,5 +1,9 @@
+mod bindings;
 mod ci_output;
 mod validation;
+
+use bindings::BindingResolution;
+pub(crate) use validation::valid_instance_id;
 
 use ci_output::write_ci_plan;
 use validation::{read_definition, validate_definition};
@@ -15,10 +19,33 @@ pub fn resolve(
     output: Option<&Path>,
     ci_output_dir: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let definition = read_definition(input)?;
-    validate_definition(&definition)?;
+    resolve_with_manifests(input, output, ci_output_dir, None, false)
+}
 
-    let plan = BuildPlan::from(definition);
+pub fn resolve_with_manifests(
+    input: &Path,
+    output: Option<&Path>,
+    ci_output_dir: Option<&Path>,
+    manifests: Option<&Path>,
+    prepare_sources: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let definition = read_definition(input)?;
+    if manifests.is_some() || prepare_sources {
+        validation::validate_structure(&definition)?;
+    } else {
+        validate_definition(&definition)?;
+    }
+    let mut plan = BuildPlan::from(definition);
+    if let Some(directory) = manifests {
+        let resolution = bindings::resolve(&plan, directory)?;
+        resolution.report();
+        plan.binding_resolution = Some(resolution);
+    } else if prepare_sources {
+        // A checkout-only plan cannot be used to provision module bindings.
+        for module in &mut plan.modules {
+            module.bindings.clear();
+        }
+    }
 
     if let Some(ci_output_dir) = ci_output_dir {
         write_ci_plan(&plan, ci_output_dir)?;
@@ -35,18 +62,17 @@ pub fn resolve(
     Ok(())
 }
 
-/// Validate the complete v0 Instance Definition without writing build artifacts.
+/// Validate snapshot structure before module sources are available.
 pub fn validate_yaml(contents: &str) -> Result<(), Box<dyn std::error::Error>> {
     let definition: InstanceDefinition = serde_yaml_ng::from_str(contents)?;
-    validate_definition(&definition)?;
+    validation::validate_structure(&definition)?;
     Ok(())
 }
 
-/// Return the fully resolved (executor-neutral) Build Plan as JSON for safe
-/// equality checks before applying pre-staged Compose files.
+/// Produce the requested plan. Deployment also requires manifest resolution.
 pub fn plan_value(input: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let definition = read_definition(input)?;
-    validate_definition(&definition)?;
+    validation::validate_structure(&definition)?;
     Ok(serde_json::to_value(BuildPlan::from(definition))?)
 }
 
@@ -191,9 +217,11 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BuildPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding_resolution: Option<BindingResolution>,
     version: u32,
     instance_id: String,
     core: CorePlan,
@@ -206,6 +234,7 @@ struct BuildPlan {
 impl From<InstanceDefinition> for BuildPlan {
     fn from(definition: InstanceDefinition) -> Self {
         Self {
+            binding_resolution: None,
             version: definition.version,
             instance_id: definition.instance.id,
             core: CorePlan {
@@ -248,19 +277,19 @@ impl From<InstanceDefinition> for BuildPlan {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct CorePlan {
     source: SourceDefinition,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     bindings: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct RuntimeProviderPlan {
     id: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct ModulePlan {
     id: String,
     source: ModuleSourceDefinition,
@@ -271,19 +300,28 @@ struct ModulePlan {
     bindings: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct ResourcePlan {
     id: String,
     provider: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ModuleBuildPlan {
     #[serde(rename = "type")]
     build_type: BuildType,
     context: String,
     dockerfile: String,
+}
+
+/// Recompute from the staged manifests, never from a supplied resolution.
+pub(crate) fn resolve_staged(
+    plan: &serde_json::Value,
+    directory: &Path,
+) -> Result<BindingResolution, String> {
+    let plan = BuildPlan::deserialize(plan).map_err(|e| format!("invalid Build Plan: {e}"))?;
+    bindings::resolve(&plan, directory)
 }
 
 #[cfg(test)]

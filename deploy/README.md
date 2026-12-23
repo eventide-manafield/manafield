@@ -196,6 +196,21 @@ The Resource provider is responsible for creating or observing the concrete Reso
 
 ### Capability bindings
 
+A consumer can declare an optional integration alongside a required database in its module manifest.
+
+```json
+{
+  "requires": {
+    "capabilities": {
+      "state": { "id": "database.postgresql", "version": "^1.0.0" },
+      "account": { "id": "manafield.identity.session", "version": "^1.0.0", "optional": true }
+    }
+  }
+}
+```
+
+The session ID above is illustrative. Check the actual provider manifest. Unbound optional slots produce no runtime variables. Run `manafield plan instance.yaml --manifests ./modules` with one manifest directory per active module to check the release before provisioning. See [CLI validation](../docs/en/cli.md) for the output and the staged artifact migration.
+
 A Module Instance can explicitly bind one of its Requirement slots to a concrete Instance ID.
 
 ```yaml

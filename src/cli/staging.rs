@@ -132,41 +132,6 @@ fn prepare_inside(
     project: &str,
     modules_root: Option<&Path>,
 ) -> Result<(), CliError> {
-    // Core and Resource Provider are built from the selected local Manafield
-    // checkout; external Modules are built independently.
-    let core_revision = output("git", &["rev-parse", "--short=12", "HEAD"], source)?;
-    let core_image = format!("manafield-core:{core_revision}");
-    run(
-        "docker",
-        &[
-            "build",
-            "--target",
-            "core-runtime",
-            "--tag",
-            &core_image,
-            ".",
-        ],
-        source,
-    )?;
-    let provider_image = if postgres_id.is_some() {
-        let name = format!("manafield-resource-postgresql:{core_revision}");
-        run(
-            "docker",
-            &[
-                "build",
-                "--file",
-                "providers/postgresql/Dockerfile",
-                "--tag",
-                &name,
-                "providers/postgresql",
-            ],
-            source,
-        )?;
-        name
-    } else {
-        String::new()
-    };
-
     let mut compose_modules = Map::new();
     let modules_dir = stage.join("modules");
     let module_sources_dir = stage.join("sources");
@@ -175,9 +140,10 @@ fn prepare_inside(
     let mut allocations = Vec::<String>::new();
     let mut used_schema = BTreeSet::new();
 
+    let mut sources = Vec::new();
     for module in modules {
         let id = field(module, "id")?;
-        if !valid_part(id) {
+        if !crate::build_plan::valid_instance_id(id) {
             return Err(fail(format!("unsafe Module Instance ID '{id}'")));
         }
         let source_config = &module["source"];
@@ -237,6 +203,51 @@ fn prepare_inside(
         fs::create_dir_all(&output_dir).map_err(|e| fail(e.to_string()))?;
         fs::copy(&manifest, output_dir.join("manafield.module.json"))
             .map_err(|e| fail(e.to_string()))?;
+        sources.push(source_dir);
+    }
+
+    // Resolve the entire release before Docker builds or secret allocation.
+    let resolution = crate::build_plan::resolve_staged(plan, &modules_dir).map_err(fail)?;
+    resolution.report();
+
+    // Core and Resource Provider are built from the selected local Manafield
+    // checkout; external Modules are built independently.
+    let core_revision = output("git", &["rev-parse", "--short=12", "HEAD"], source)?;
+    let core_image = format!("manafield-core:{core_revision}");
+    run(
+        "docker",
+        &[
+            "build",
+            "--target",
+            "core-runtime",
+            "--tag",
+            &core_image,
+            ".",
+        ],
+        source,
+    )?;
+    let provider_image = if postgres_id.is_some() {
+        let name = format!("manafield-resource-postgresql:{core_revision}");
+        run(
+            "docker",
+            &[
+                "build",
+                "--file",
+                "providers/postgresql/Dockerfile",
+                "--tag",
+                &name,
+                "providers/postgresql",
+            ],
+            source,
+        )?;
+        name
+    } else {
+        String::new()
+    };
+
+    for (module, source_dir) in modules.iter().zip(sources) {
+        let id = field(module, "id")?;
+        let source_config = &module["source"];
         let context = module_source_dir(&source_dir, field(&module["build"], "context")?)?;
         let dockerfile = field(&module["build"], "dockerfile")?;
         if dockerfile.starts_with('/') || dockerfile.split('/').any(|p| p == "..") {
@@ -263,69 +274,62 @@ fn prepare_inside(
         env.insert("MANAFIELD_MODULE_ID".into(), json!(id));
         env.insert("MANAFIELD_WEB_BASE_PATH".into(), json!("/"));
         let mut mounts = Vec::new();
-        if let Some(bindings) = module.get("bindings").and_then(Value::as_object) {
-            for (slot, target) in bindings {
-                if !valid_env_slot(slot) {
-                    return Err(fail(format!("unsafe Requirement slot '{slot}'")));
+        for (slot, instance) in &resolution.modules[id] {
+            let instance = instance.as_str();
+            let key = slot.to_ascii_uppercase();
+            env.insert(format!("MANAFIELD_BINDING_{key}_TARGET"), json!(instance));
+            if postgres_id == Some(instance) {
+                let schema = format!(
+                    "mf_{}_{}",
+                    id.replace(['-', '.'], "_"),
+                    slot.to_ascii_lowercase()
+                );
+                if schema.len() > 55
+                    || !schema
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    return Err(fail(format!(
+                        "PostgreSQL schema name for {id}.{slot} is unsafe or too long"
+                    )));
                 }
-                let instance = target
-                    .as_str()
-                    .ok_or_else(|| fail("Binding target must be string"))?;
-                let key = slot.to_ascii_uppercase();
-                env.insert(format!("MANAFIELD_BINDING_{key}_TARGET"), json!(instance));
-                if postgres_id == Some(instance) {
-                    let schema = format!(
-                        "mf_{}_{}",
-                        id.replace(['-', '.'], "_"),
-                        slot.to_ascii_lowercase()
-                    );
-                    if schema.len() > 55
-                        || !schema
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                    {
-                        return Err(fail(format!(
-                            "PostgreSQL schema name for {id}.{slot} is unsafe or too long"
-                        )));
-                    }
-                    if !used_schema.insert(schema.clone()) {
-                        return Err(fail(format!("PostgreSQL schema collision '{schema}'")));
-                    }
-                    let secret_dir = root.join("secrets/postgresql").join(instance);
-                    let secret_path = secret_dir.join(format!("{schema}.password"));
-                    create_secret(&secret_path)?;
-                    let container_path = format!("/run/manafield/bindings/{slot}/password");
-                    let provider_path =
-                        format!("/run/manafield/postgresql/secrets/{instance}/{schema}.password");
-                    allocations.push(format!(
-                        "{instance}\tmanafield\t{schema}\t{schema}\t{provider_path}"
-                    ));
-                    env.insert(
-                        format!("MANAFIELD_BINDING_{key}_ENDPOINT_HOST"),
-                        json!("manafield-postgres"),
-                    );
-                    env.insert(
-                        format!("MANAFIELD_BINDING_{key}_ENDPOINT_PORT"),
-                        json!("5432"),
-                    );
-                    env.insert(
-                        format!("MANAFIELD_BINDING_{key}_CONFIG_DATABASE"),
-                        json!("manafield"),
-                    );
-                    env.insert(
-                        format!("MANAFIELD_BINDING_{key}_CONFIG_SCHEMA"),
-                        json!(schema),
-                    );
-                    env.insert(
-                        format!("MANAFIELD_BINDING_{key}_CONFIG_USERNAME"),
-                        json!(schema),
-                    );
-                    env.insert(
-                        format!("MANAFIELD_BINDING_{key}_SECRET_PASSWORD_FILE"),
-                        json!(container_path),
-                    );
-                    mounts.push(json!({"type":"bind","source":secret_path,"target":container_path,"read_only":true}));
+                if !used_schema.insert(schema.clone()) {
+                    return Err(fail(format!("PostgreSQL schema collision '{schema}'")));
                 }
+                let secret_dir = root.join("secrets/postgresql").join(instance);
+                let secret_path = secret_dir.join(format!("{schema}.password"));
+                create_secret(&secret_path)?;
+                let container_path = format!("/run/manafield/bindings/{slot}/password");
+                let provider_path =
+                    format!("/run/manafield/postgresql/secrets/{instance}/{schema}.password");
+                allocations.push(format!(
+                    "{instance}\tmanafield\t{schema}\t{schema}\t{provider_path}"
+                ));
+                env.insert(
+                    format!("MANAFIELD_BINDING_{key}_ENDPOINT_HOST"),
+                    json!("manafield-postgres"),
+                );
+                env.insert(
+                    format!("MANAFIELD_BINDING_{key}_ENDPOINT_PORT"),
+                    json!("5432"),
+                );
+                env.insert(
+                    format!("MANAFIELD_BINDING_{key}_CONFIG_DATABASE"),
+                    json!("manafield"),
+                );
+                env.insert(
+                    format!("MANAFIELD_BINDING_{key}_CONFIG_SCHEMA"),
+                    json!(schema),
+                );
+                env.insert(
+                    format!("MANAFIELD_BINDING_{key}_CONFIG_USERNAME"),
+                    json!(schema),
+                );
+                env.insert(
+                    format!("MANAFIELD_BINDING_{key}_SECRET_PASSWORD_FILE"),
+                    json!(container_path),
+                );
+                mounts.push(json!({"type":"bind","source":secret_path,"target":container_path,"read_only":true}));
             }
         }
         let mut service = json!({
@@ -368,9 +372,11 @@ fn prepare_inside(
     let module_yaml = serde_yaml_ng::to_string(&json!({"services":compose_modules}))
         .map_err(|e| fail(e.to_string()))?;
     fs::write(stage.join("modules.compose.yml"), module_yaml).map_err(|e| fail(e.to_string()))?;
+    let mut resolved = plan.clone();
+    resolved["bindingResolution"] = json!(resolution);
     fs::write(
         stage.join("build-plan.json"),
-        serde_json::to_vec_pretty(plan).map_err(|e| fail(e.to_string()))?,
+        serde_json::to_vec_pretty(&resolved).map_err(|e| fail(e.to_string()))?,
     )
     .map_err(|e| fail(e.to_string()))?;
     let allocation_path = stage.join("postgresql-allocations.tsv");
@@ -467,18 +473,6 @@ fn compose_project_name(id: &str) -> Result<String, CliError> {
     Ok(format!("manafield-{}", id.to_ascii_lowercase()))
 }
 
-fn valid_part(s: &str) -> bool {
-    !s.is_empty()
-        && s != "."
-        && s != ".."
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
-}
-fn valid_env_slot(s: &str) -> bool {
-    let mut chars = s.bytes();
-    matches!(chars.next(), Some(b'A'..=b'Z' | b'a'..=b'z' | b'_'))
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == b'_')
-}
 fn module_source_dir(base: &Path, relative: &str) -> Result<PathBuf, CliError> {
     if relative.starts_with('/') || relative.split('/').any(|p| p == ".." || p.is_empty()) {
         return Err(fail(format!("unsafe Module build context '{relative}'")));
@@ -526,11 +520,9 @@ mod tests {
     use super::*;
     #[test]
     fn safe_identifiers_and_context() {
-        assert!(valid_part("echo-app"));
-        assert!(!valid_part("../../etc"));
-        assert!(!valid_part(".."));
-        assert!(valid_env_slot("main_state"));
-        assert!(!valid_env_slot("a-b"));
+        assert!(crate::build_plan::valid_instance_id("echo-app"));
+        assert!(!crate::build_plan::valid_instance_id("../../etc"));
+        assert!(!crate::build_plan::valid_instance_id(".."));
         assert_eq!(
             compose_project_name("manafield-bootstrap").unwrap(),
             "manafield-manafield-bootstrap"
