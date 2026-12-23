@@ -4,6 +4,19 @@
 >
 > The Korean documentation takes precedence. See [ADR-0013](adr/0013-docker-v0-cli-execution.md).
 
+## Validate required and optional bindings
+
+Place each enabled module's `manafield.module.json` under `modules/<instance ID>/`. In v0, the directory and descriptor ID must match. The check uses local files only.
+
+```bash
+manafield plan instance.yaml --manifests ./modules --output build-plan.json --ci-output ci-plan
+```
+
+- Omitted or false `optional` means required. Missing required slots, undeclared slots and malformed manifests fail deployment. An unbound optional slot is silent. Missing, disabled or wrong-capability optional targets produce a warning and are excluded. Version mismatch alone warns and continues.
+- `modules[].bindings` retains intent. `bindingResolution.modules` lists applied slots and `bindingResolution.warnings` records diagnostics. CI TSV, environment, PostgreSQL allocation and Manage export use applied slots only.
+- Plain `plan` retains legacy target checks. Jenkins uses `--prepare-sources` for checkout only, then `--manifests` before provisioning. Direct deployment resolves manifests automatically. A YAML-only snapshot can still fail during manifest validation.
+- Deployment recomputes the result and checks generated Compose settings, binding mounts and allocations. Regenerate older staged artifacts without a resolution under a fresh Release ID. Existing persistent data is retained.
+
 ## Working copy and Release CLI — implementation status
 
 The workflow from [ADR-0014](adr/0014-instance-working-release.md) is being implemented. **`build all`, `use`, `module bind`, immutable Release snapshots, and deployment of matching pre-staged artifacts are implemented.** The CLI now prepares and applies supported v0 Instances directly; ingress-exposed Modules and unsupported Resource providers remain unavailable in direct mode.

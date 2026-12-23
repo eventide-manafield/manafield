@@ -370,6 +370,7 @@ mod tests {
         module.requires.capabilities.insert(
             "state".to_owned(),
             CapabilityRequirement {
+                optional: false,
                 id: "database.postgresql".to_owned(),
                 version: "^1.0.0".to_owned(),
             },

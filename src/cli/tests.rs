@@ -77,6 +77,8 @@ fn parses_plan_with_outputs() {
             input: "/tmp/instance.yaml".to_owned(),
             output: Some("/tmp/build-plan.json".to_owned()),
             ci_output_dir: Some("/tmp/ci-plan".to_owned()),
+            manifests: None,
+            prepare_sources: false,
         }
     );
 }
@@ -89,6 +91,8 @@ fn plan_defaults_to_instance_yaml() {
             input: "instance.yaml".to_owned(),
             output: None,
             ci_output_dir: None,
+            manifests: None,
+            prepare_sources: false,
         }
     );
 }
@@ -348,4 +352,28 @@ fn decodes_chunked_body() {
     let decoded = decode_chunked(b"4\r\ntest\r\n0\r\n\r\n").unwrap();
 
     assert_eq!(decoded, b"test");
+}
+
+#[test]
+fn plan_requires_distinct_checkout_and_resolution_steps() {
+    assert!(matches!(
+        parse_args(args(&["plan", "--prepare-sources"])).unwrap(),
+        Command::Plan {
+            prepare_sources: true,
+            manifests: None,
+            ..
+        }
+    ));
+    assert!(
+        matches!(parse_args(args(&["plan","--manifests","modules"])).unwrap(),
+        Command::Plan{prepare_sources:false,manifests:Some(dir),..} if dir=="modules")
+    );
+    for invalid in [
+        vec!["plan", "--manifests"],
+        vec!["plan", "--manifests", "a", "--manifests", "b"],
+        vec!["plan", "--prepare-sources", "--manifests", "modules"],
+        vec!["plan", "--manifests", "modules", "--prepare-sources"],
+    ] {
+        assert!(parse_args(args(&invalid)).is_err());
+    }
 }

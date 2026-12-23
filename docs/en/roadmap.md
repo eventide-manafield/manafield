@@ -110,6 +110,7 @@ The initial direction is to keep Docker Provider code in the same repository whi
 - [x] ADR-0010 — Capability-Based Dependency Resolution
 - [x] Optional Module / Operation `description` metadata
 - [x] Capability Contract v0 design → [Capability Contract](capability.md)
+- [x] [ADR-0015](adr/0015-optional-capability-requirements.md) — Declare optional requirements and resolve each slot during deployment
 - [x] Keep the Capability matching surface to `id + version`
 - [x] Shared Capability registry metadata for Module Instances / Resource Instances
 - [x] Unique Instance IDs / duplicate conflict policy

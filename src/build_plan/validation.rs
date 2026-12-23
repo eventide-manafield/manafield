@@ -10,6 +10,35 @@ pub(super) fn read_definition(
 }
 
 pub(super) fn validate_definition(definition: &InstanceDefinition) -> Result<(), String> {
+    validate_structure(definition)?;
+    // Preserve strict target checks for the legacy plan without manifests.
+    let enabled: HashSet<_> = definition
+        .modules
+        .iter()
+        .filter(|m| m.enabled)
+        .map(|m| &m.id)
+        .chain(
+            definition
+                .resources
+                .iter()
+                .filter(|r| r.enabled)
+                .map(|r| &r.id),
+        )
+        .collect();
+    for module in definition.modules.iter().filter(|module| module.enabled) {
+        for (slot, target) in &module.bindings {
+            if !enabled.contains(target) {
+                return Err(format!(
+                    "module '{}' binding slot '{}' targets unknown or disabled instance '{}'",
+                    module.id, slot, target
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_structure(definition: &InstanceDefinition) -> Result<(), String> {
     if definition.version != 0 {
         return Err(format!(
             "unsupported instance definition version {}",
@@ -30,20 +59,18 @@ pub(super) fn validate_definition(definition: &InstanceDefinition) -> Result<(),
     }
 
     let mut instance_ids = HashSet::new();
-    let mut enabled_instance_ids = HashSet::new();
     let mut host_exposures = HashSet::new();
     let mut prefix_exposures = HashSet::new();
     let mut has_exposure = false;
 
     for module in &definition.modules {
         require_non_empty("modules[].id", &module.id)?;
+        if !valid_instance_id(&module.id) {
+            return Err(format!("unsafe Module Instance ID '{}'", module.id));
+        }
 
         if !instance_ids.insert(module.id.as_str()) {
             return Err(format!("duplicate instance id '{}'", module.id));
-        }
-
-        if module.enabled {
-            enabled_instance_ids.insert(module.id.as_str());
         }
 
         validate_module_source(&format!("modules[{}].source", module.id), &module.source)?;
@@ -105,10 +132,6 @@ pub(super) fn validate_definition(definition: &InstanceDefinition) -> Result<(),
         if !instance_ids.insert(resource.id.as_str()) {
             return Err(format!("duplicate instance id '{}'", resource.id));
         }
-
-        if resource.enabled {
-            enabled_instance_ids.insert(resource.id.as_str());
-        }
     }
 
     // v0 Core logger accepts only a PostgreSQL Resource for its optional
@@ -133,13 +156,6 @@ pub(super) fn validate_definition(definition: &InstanceDefinition) -> Result<(),
             require_non_empty(&format!("modules[{}].bindings slot", module.id), slot)?;
             validate_binding_slot(&module.id, slot)?;
             require_non_empty(&format!("modules[{}].bindings.{slot}", module.id), target)?;
-
-            if !enabled_instance_ids.contains(target.as_str()) {
-                return Err(format!(
-                    "module '{}' binding slot '{}' targets unknown or disabled instance '{}'",
-                    module.id, slot, target
-                ));
-            }
         }
     }
 
@@ -227,7 +243,7 @@ fn validate_source_subdir(label: &str, subdir: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_binding_slot(module_id: &str, slot: &str) -> Result<(), String> {
+pub(super) fn validate_binding_slot(module_id: &str, slot: &str) -> Result<(), String> {
     let mut characters = slot.chars();
 
     let Some(first) = characters.next() else {
@@ -277,4 +293,12 @@ fn validate_prefix(module_id: &str, prefix: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+pub(crate) fn valid_instance_id(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }

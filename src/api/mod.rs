@@ -215,3 +215,80 @@ where
         .body(Body::from(body))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use serde_json::{Value, json};
+
+    fn consumer() -> Value {
+        json!({
+            "id":"wiki", "name":"Wiki", "version":"0.1.0", "operations":[],
+            "requires":{"capabilities":{
+                "state":{"id":"database.postgresql","version":"^1.0.0"},
+                "account":{"id":"identity.session","version":"^1.0.0","optional":true}
+            }}
+        })
+    }
+
+    #[tokio::test]
+    async fn optional_requirements_round_trip_without_a_provider() {
+        for codec in [JSON_MEDIA_TYPE, MESSAGEPACK_MEDIA_TYPE] {
+            let state = AppState {
+                registry: Arc::new(RegistryService::new()),
+            };
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, codec.parse().unwrap());
+            headers.insert(ACCEPT, codec.parse().unwrap());
+            let mut input = consumer();
+            input["requires"]["capabilities"]["state"]["optional"] = json!(false);
+            let bytes = if codec == JSON_MEDIA_TYPE {
+                serde_json::to_vec(&input).unwrap()
+            } else {
+                rmp_serde::to_vec_named(&input).unwrap()
+            };
+            let created =
+                register_module(State(state.clone()), headers.clone(), Bytes::from(bytes))
+                    .await
+                    .unwrap();
+            assert_eq!(created.status(), StatusCode::CREATED);
+            let detail = get_module(State(state.clone()), Path("wiki".into()), headers.clone())
+                .await
+                .unwrap();
+            let list = list_modules(State(state), headers.clone()).await.unwrap();
+            for (response, expected) in [
+                (created, consumer()),
+                (detail, consumer()),
+                (list, json!([consumer()])),
+            ] {
+                let body = to_bytes(response.into_body(), 8192).await.unwrap();
+                let actual: Value = decode_request(&headers, &body).unwrap();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn optional_flag_must_be_a_boolean_in_both_codecs() {
+        for bad in [json!(null), json!(0), json!(1), json!("true")] {
+            let mut input = consumer();
+            input["requires"]["capabilities"]["account"]["optional"] = bad;
+            assert!(serde_json::from_value::<ModuleDescriptor>(input.clone()).is_err());
+            assert!(
+                rmp_serde::from_slice::<ModuleDescriptor>(
+                    &rmp_serde::to_vec_named(&input).unwrap()
+                )
+                .is_err()
+            );
+        }
+        let mut legacy = consumer();
+        legacy["requires"]["capabilities"]["account"]
+            .as_object_mut()
+            .unwrap()
+            .remove("optional");
+        let descriptor: ModuleDescriptor = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!descriptor.requires.capabilities["account"].optional);
+        assert_eq!(serde_json::to_value(descriptor).unwrap(), legacy);
+    }
+}

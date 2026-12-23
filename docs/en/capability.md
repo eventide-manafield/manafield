@@ -26,6 +26,8 @@ There is no separate `requires.resources` or `requires.services` namespace.
 
 ## 2. Requirement
 
+> [ADR-0015](adr/0015-optional-capability-requirements.md) lets a consumer mark a slot with `optional: true`. Omission and false both mean required. [Deployment validation](cli.md) uses the release's module manifests.
+
 A Module gives each required Capability a local alias.
 
 Example:

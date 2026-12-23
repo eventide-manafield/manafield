@@ -207,16 +207,7 @@ pub(super) fn validate_staged(release: &Path, staged: &Path) -> Result<(), CliEr
     }
     let expected = crate::build_plan::plan_value(release)
         .map_err(|e| CliError::Execution(format!("cannot resolve saved Release: {e}")))?;
-    let data = fs::read(staged.join("build-plan.json"))
-        .map_err(|e| CliError::Execution(format!("cannot read staged Build Plan: {e}")))?;
-    let actual: serde_json::Value = serde_json::from_slice(&data)
-        .map_err(|e| CliError::Execution(format!("invalid staged Build Plan JSON: {e}")))?;
-    if expected != actual {
-        return Err(CliError::Execution(
-            "prepared Build Plan differs from the immutable Release; regenerate artifacts before deployment".into(),
-        ));
-    }
-    Ok(())
+    super::staged_bindings::validate(staged, Some(&expected))
 }
 
 fn apply_staged(staged: &Path) -> Result<(), CliError> {
@@ -435,13 +426,59 @@ mod tests {
         let snap = root.join("manafield/release").join(format!("{id}.yaml"));
         let error = validate_staged(&snap, &staged).unwrap_err().to_string();
         assert!(error.contains("differs"), "{error}");
-        let expected = crate::build_plan::plan_value(&snap).unwrap();
+        let module_dir = staged.join("modules/manafield-reference");
+        fs::create_dir_all(&module_dir).unwrap();
         fs::write(
-            staged.join("build-plan.json"),
-            serde_json::to_vec(&expected).unwrap(),
+            module_dir.join("manafield.module.json"),
+            r#"{"id":"manafield-reference","name":"Reference","version":"1","operations":[]}"#,
+        )
+        .unwrap();
+        fs::write(staged.join("modules.compose.yml"),
+            "services:\n  module-manafield-reference:\n    environment: {MANAFIELD_MODULE_ID: manafield-reference}").unwrap();
+        let plan_path = staged.join("build-plan.json");
+        let original = crate::build_plan::plan_value(&snap).unwrap();
+        fs::write(&plan_path, original.to_string()).unwrap();
+        assert!(
+            validate_staged(&snap, &staged)
+                .unwrap_err()
+                .to_string()
+                .contains("resolution")
+        );
+        crate::build_plan::resolve_with_manifests(
+            &snap,
+            Some(&plan_path),
+            None,
+            Some(&staged.join("modules")),
+            false,
         )
         .unwrap();
         validate_staged(&snap, &staged).unwrap();
+        let compose_path = staged.join("modules.compose.yml");
+        let initial = fs::read_to_string(&compose_path).unwrap();
+        for fragment in [
+            "    environment: {MANAFIELD_MODULE_ID: manafield-reference, MANAFIELD_BINDING_OLD_TARGET: db}",
+            "    environment: {MANAFIELD_MODULE_ID: manafield-reference, MANAFIELD_BINDING_OLD_SECRET_PASSWORD_FILE: stale}",
+            "    environment: {MANAFIELD_MODULE_ID: manafield-reference}\n    volumes: [{target: /run/manafield/bindings/old/password}]",
+        ] {
+            fs::write(
+                &compose_path,
+                format!("services:\n  module-manafield-reference:\n{fragment}"),
+            )
+            .unwrap();
+            assert!(validate_staged(&snap, &staged).is_err());
+        }
+        fs::write(&compose_path, initial).unwrap();
+        fs::write(
+            staged.join("postgresql-allocations.tsv"),
+            "pg\tmanafield\told\told\t/path\n",
+        )
+        .unwrap();
+        assert!(
+            validate_staged(&snap, &staged)
+                .unwrap_err()
+                .to_string()
+                .contains("allocation")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

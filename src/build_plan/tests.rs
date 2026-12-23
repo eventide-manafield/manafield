@@ -230,3 +230,94 @@ deployment:
     let error = validate_definition(&definition).unwrap_err();
     assert!(error.contains("targets unknown or disabled instance"));
 }
+
+#[test]
+fn manifest_plan_excludes_unavailable_targets_from_ci_and_manage() {
+    use serde_json::json;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let dir = std::env::temp_dir().join(format!(
+        "manafield-slots-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let manifests = dir.join("modules");
+    fs::create_dir_all(manifests.join("wiki")).unwrap();
+    let input = dir.join("instance.yaml");
+    let output = dir.join("build-plan.json");
+    let ci = dir.join("ci");
+    let snapshot = dir.join("manage.json");
+    let manifest = manifests.join("wiki/manafield.module.json");
+    fs::write(
+        &input,
+        r#"
+version: 0
+instance: {id: example}
+core:
+  source: {repository: http://example.invalid, ref: main}
+modules:
+  - id: wiki
+    source: {type: dir}
+    build: {type: docker, context: ., dockerfile: Dockerfile}
+    bindings: {state: pg, account: auth, archive: pg}
+  - id: auth
+    enabled: false
+    source: {type: dir}
+    build: {type: docker, context: ., dockerfile: Dockerfile}
+resources:
+  - {id: pg, provider: postgresql}
+deployment: {modulesNetwork: private, edgeNetwork: edge}
+"#,
+    )
+    .unwrap();
+    resolve_with_manifests(&input, Some(&output), Some(&ci), None, true).unwrap();
+    let tsv = ci.join("module-bindings.tsv");
+    assert_eq!(fs::read_to_string(&tsv).unwrap(), "");
+    let resolve_all =
+        || resolve_with_manifests(&input, Some(&output), Some(&ci), Some(&manifests), false);
+    assert!(resolve_all().is_err());
+    let mut wiki = json!({"id":"wiki","name":"Wiki","version":"0.1.0","operations":[],
+        "requires":{"capabilities":{
+            "state":{"id":"database.postgresql","version":"^1"},
+            "account":{"id":"identity.session","version":"^1","optional":true},
+            "archive":{"id":"storage.archive","version":"^1","optional":true}
+    }}});
+    fs::write(&manifest, wiki.to_string()).unwrap();
+    resolve_all().unwrap();
+    let plan: serde_json::Value = serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
+    assert_eq!(plan["modules"][0]["bindings"]["account"], "auth");
+    assert_eq!(
+        plan["bindingResolution"]["warnings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read_to_string(&tsv).unwrap(), "wiki\tstate\tpg\n");
+    crate::cli::run(crate::cli::Command::ExportBindings {
+        plan: output.display().to_string(),
+        output: snapshot.display().to_string(),
+    })
+    .unwrap();
+    let applied: serde_json::Value = serde_json::from_slice(&fs::read(snapshot).unwrap()).unwrap();
+    assert_eq!(applied, json!({"modules":{"wiki":{"state":"pg"}}}));
+    wiki["requires"]["capabilities"]["account"]["optional"] = json!(false);
+    fs::write(&manifest, wiki.to_string()).unwrap();
+    assert!(
+        resolve_all()
+            .unwrap_err()
+            .to_string()
+            .contains("wiki.account")
+    );
+    wiki["id"] = json!("other");
+    fs::write(&manifest, wiki.to_string()).unwrap();
+    assert!(
+        resolve_all()
+            .unwrap_err()
+            .to_string()
+            .contains("expected module")
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

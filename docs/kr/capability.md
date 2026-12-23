@@ -26,6 +26,8 @@ Storage가 필요함
 
 ## 2. Requirement
 
+> [ADR-0015](adr/0015-optional-capability-requirements.md)에 따라 소비자는 슬롯별로 `optional: true`를 선언할 수 있다. 생략하거나 `false`이면 필수다. [배포 전 검증](cli.md)은 해당 Release의 모듈 명세로 수행한다.
+
 Module은 자신이 필요한 Capability에 local alias를 붙여 선언합니다.
 
 예:

@@ -109,6 +109,7 @@ Docker Provider는 Core와 같은 Repository에서 관리하되 **별도 Binary 
 - [x] ADR-0010 — Capability 기반 Dependency Resolution
 - [x] Module / Operation optional `description` metadata
 - [x] Capability Contract v0 설계 → [Capability Contract](capability.md)
+- [x] [ADR-0015](adr/0015-optional-capability-requirements.md) — 선택적 Requirement 선언과 배포 시 슬롯별 판정
 - [x] Capability matching surface를 `id + version`으로 제한
 - [x] Module Instance / Resource Instance 공통 Capability registry metadata 원칙
 - [x] Instance ID unique / duplicate conflict 원칙
